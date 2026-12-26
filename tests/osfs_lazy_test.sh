@@ -288,6 +288,21 @@ open(side, "w").write(f"{orig_crc:08x} {off} {off+1} {off+2} {off+3}\n")
 PY
 chk "$HEAL_SHA" "$(LD_PRELOAD=$XP XENO_OS_HEAL=1 XENO_OS_LAZY=0 sha256sum "$TD/heal_raw.bin" 2>/dev/null | cut -d' ' -f1)" "XENO-LAZARUS E2E : LD_PRELOAD XENO_OS_HEAL=1 restaure SHA-256 exact"
 
+echo "== XENO_OS_BACKING_DIR (O_TMPFILE) & XENO_OS_HOTSET=3 (SPEAR-SAR) =="
+chk "$OT" "$(XENO_OS_BACKING_DIR="$TD" XENO_OS_LAZY_WINDOW_MB=1 LD_PRELOAD=$XP sha256sum "$TD/odd.bin" 2>/dev/null | cut -d' ' -f1)" "O_TMPFILE backing : sha256 bit-exact (budget 1 Mio)"
+chk ok "$(XENO_OS_BACKING_DIR="$TD" XENO_OS_HOTSET=3 XENO_OS_LAZY_WINDOW_MB=1 LD_PRELOAD=$XP python3 - "$TD/odd.bin" "$OT" <<'EOF'
+import os, sys, mmap, hashlib, random
+f = os.open(sys.argv[1], os.O_RDONLY); n = os.fstat(f).st_size
+m = mmap.mmap(f, n, prot=mmap.PROT_READ)
+ref = os.pread(f, n, 0)
+random.seed(11); ok = hashlib.sha256(ref).hexdigest() == sys.argv[2]
+for _ in range(500):
+    o = random.randrange(0, n - 65537); L = random.choice((1, 4096, 32769))
+    ok &= m[o:o+L] == ref[o:o+L]
+print("ok" if ok and hashlib.sha256(m[:]).hexdigest() == sys.argv[2] else "ko")
+EOF
+)" "SPEAR-SAR (HOTSET=3) + O_TMPFILE : mmap aléatoire/séquentiel bit-exact"
+
 echo
 echo "== BILAN LAZY : $PASS ✅ / $FAIL ❌ =="
 [ "$FAIL" = 0 ]

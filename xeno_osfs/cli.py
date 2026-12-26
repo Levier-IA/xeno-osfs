@@ -36,7 +36,7 @@ def cmd_info(_: argparse.Namespace) -> int:
         "package": "xeno-osfs",
         "version": "0.2.0",
         "arch": platform.machine(),
-        "xvm_versions": ["v3 (LD_PRELOAD/Win32 IAT)", "v4 (bytecode tensor VM)", "v6 + XVM-CERT (XBT1/TCQ8 zero-unpack)"],
+        "xvm_versions": ["v3 (LD_PRELOAD/Win32 IAT)", "v4 (bytecode tensor VM)", "v6 + XVM-CERT (XBT1/TCQ8/Q4-SPEAR/Q2-H8 zero-unpack)"],
         "repo_root": str(REPO_ROOT),
         "taxonomy_doc": str(REPO_ROOT / "docs" / "XVM_TAXONOMY.md"),
     }

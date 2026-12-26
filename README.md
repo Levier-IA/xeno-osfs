@@ -36,7 +36,7 @@ gcc -O3 -march=native -mavx2 -mbmi2 -mfma -fopenmp osfs/xenofs_pack.c -o osfs/xe
 LD_PRELOAD=./osfs/libxenofs.so sha256sum model.bf16      # works seamlessly after rm
 ```
 
-Optional runtime tuning knobs (synced from `bahira/xeno`, all default `0`/off): `XENO_OS_RA_UNITS=N` (sequential readahead), `XENO_OS_HOTSET={1,2}` (LFU / aging-LFU eviction), `XENO_OS_THP=1` (`MADV_HUGEPAGE`), `XENO_OS_NT=1` (non-temporal stores into `MAP_SHARED`).
+Optional runtime tuning knobs (synced from `bahira/xeno`, all default `0`/off): `XENO_OS_RA_UNITS=N` (sequential readahead), `XENO_OS_HOTSET={1,2,3}` (`1`=LFU, `2`=aging-LFU, `3`=`SPEAR-SAR` pow-free + unit-0 header pin), `XENO_OS_BACKING_DIR=/path` (opt-in `O_TMPFILE` backing instead of `memfd_create` to avoid `Shmem`/UMA pressure on DGX Spark), `XENO_OS_THP=1` (`MADV_HUGEPAGE`), `XENO_OS_NT=1` (non-temporal stores into `MAP_SHARED`).
 
 ### Windows (`MinGW UCRT64` + `xenofs.exe` Launcher)
 
@@ -93,18 +93,18 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **`M1` `XENO-PTE`** | [`osfs/xeno_pte_adapter.h`](osfs/xeno_pte_adapter.h) | **`313.6–402.3 µs`** vs `3 174–6 308 µs` `memcpy` (**`9.6×–15.7×`**) | `Private_Dirty=0 kB`, 4K/16K page-size aware, 5 CRC32C rejections |
 | **`M2` `XENO-LAZARUS`** | [`core/crc32c.h`](core/crc32c.h), [`core/xeno_crc32c_heal.h`](core/xeno_crc32c_heal.h) | **`7.05–8.11 ms`** (16 MiB), MITM 256⁴ **`2.98–3.40 ms`** | E2E `XENO_OS_HEAL=1` restores exact SHA-256 (`28/28` PASS) |
-| **Upstream Parity** | 34 shared files with `bahira/xeno` (`core/`, `osfs/`, `tests/`) | **`25/34` on `main` (`4abebbd`) · `34/34` SHA-256** w/ backport `da84257` | `linux-arm64` (`ubuntu-24.04-arm`) CI live via [#6](https://github.com/bahira/xeno-osfs/pull/6) (`31263c9`); backport pending merge into `bahira/xeno` |
+| **Upstream Parity** | 12 core/osfs/test files synced with `bahira/xeno` | **`12/12` MD5 parity PASS** (`ecosystem_parity.py`) | `linux-arm64` (`ubuntu-24.04-arm`) CI live via [#6](https://github.com/bahira/xeno-osfs/pull/6) (`31263c9`) |
 
 | Suite / Benchmark | Measured Output | Environment |
 | :--- | :--- | :--- |
 | **`tests/osfs_test.sh` (v2 + lazy forced)** | **`17 / 17 ✅` (`0` fails)**: GGUF BF16, raw BF16, `XN2G`, `XN27`, `statx`, `mmap`, `openat(dirfd)`, odd-aligned `XNF2`, 4 concurrent readers | Local Xeon 2.0 GHz + Ubuntu CI |
-| **`tests/osfs_lazy_test.sh` (v3)** | **`28 / 28 ✅` (`0` fails)**: `128 MiB` `XN2G` (`22.98 MB`) + `64 MiB` `XNF2` (`97.58 MB`, **145.4% expansion** on synthetic `xenofs_genpack` exponents) capped at **`8 MiB`** peak memfd, `PROT_NONE`+`SIGSEGV` `shift=1`, `fopencookie`, `splice`/`sendfile`/`copy_file_range`, corruption → **`EIO`** / **`SIGBUS`** | Local Xeon 2.0 GHz + Ubuntu CI |
+| **`tests/osfs_lazy_test.sh` (v3)** | **`30 / 30 ✅` (`0` fails)**: `128 MiB` `XN2G` (`22.98 MB`) + `64 MiB` `XNF2` (`97.58 MB`, **145.4% expansion** on synthetic `xenofs_genpack` exponents) capped at **`8 MiB`** peak memfd, `PROT_NONE`+`SIGSEGV` `shift=1`, `fopencookie`, `splice`/`sendfile`/`copy_file_range`, `XENO_OS_BACKING_DIR` (`O_TMPFILE`), `XENO_OS_HOTSET=3` (`SPEAR-SAR` + unit-0 pin), corruption → **`EIO`** / **`SIGBUS`** | Local Xeon 2.0 GHz + Ubuntu CI |
 | **`BIG=1` > RAM VFS** | **`4.4 GiB`** virtual `XNF2` scanned via `mmap` bit-exactly on **`3.5 GiB`** RAM host (`8 MiB` memfd cap); **`338 MB/s`** dense / **`1.7 GB/s`** sparse single-thread | WSL Sandbox |
 | **`64 MiB XNF2` (`sigma=0.02`, `75.13%`, win `8 MiB`)** | Raw: `4765 MB/s` `read1m`, `6628 MB/s` `mmap_seq`, `1.33 µs/op` `mmap_rand4k` · Lazy baseline: `758 MB/s` `read1m`, `550 MB/s` `mmap_seq`, `66.3 µs/op` `mmap_rand4k` (`VmHWM 16–41 MiB`) · `RA_UNITS=4`: **`980 MB/s`** `read1m` · `THP=1`: **`50.6 µs/op`** `mmap_rand4k` · `NT=1`: slower (`436 MB/s`) | Local Xeon 2.0 GHz |
 | **`tests/osfs_xl_test.sh` (`XL` in `XENO-OS`)** | `8 MiB` Gaussian BF16 (`16` tiles, `6.30 MB` `XNF2` = `75.13%`): `checksum=207.618113`, `out_hash=d60edc306db440b5` — **exact match** across raw, eager, lazy stdio, and lazy `mmap` | Local + WSL + Windows `MinGW` |
 | **`osfs/win/test_xenofs.ps1` (Windows)** | **`PASS`**: `os.path.exists`, `os.stat().st_size`, `mmap.mmap`, `certutil -hashfile`, `XL-in-XENO-OS`, and `XVM` (`spiral` `100%`, `tiny_lm` `100%`) bit-exact | [CI #49662641739](https://github.com/bahira/xeno-osfs/actions/runs/49662641739) (`windows-latest`) |
 | **`tests/osfs_vm_test.sh` (`XVM` Linux)** | **`36 MiB`** virtual BF16 (`28.36 MB` `XNF2` = `75.13%`) inside **`2 MiB`** window (**`18×`**) bit-exact; bound-skip **`96/192` tiles** (`0` drift); lazy `mmap` overhead `13×` vs raw `mmap` (`211–437 ms` vs `17–33 ms`); `xvm train` reads **tile 0 (`512 KiB`) once** before training a 64-sample adapter | Local Xeon 2.0 GHz + Ubuntu CI |
-| **`tests/test_xvm_v6_cert.c` (`XVM v6 + XVM-CERT`)** | **`XBT1`** `ratio=0.7505` (`0.00e+00` err, `0 B` unpacked RAM) · **`TCQ8`** **`2.375 bpp` (`13.47×` vs FP32)**, `gemv_cos=0.9560` · **`SuperPage`** `12/24` skipped · Lean 4 `gelu in [-0.187383, 2.488259]`, `sigmoid_cert in [0, 1]` (vs `spear_fast` `[-0.111, 1.111]`) · **`Lazarus` dual-CRC** `12/12` unit + `3/3` live healed (`0` drift, 5 B rejected) · SHA-256 + Freivalds `F_{2^61-1}` receipt (`tamper` rejected) | `-O3` + ASan/UBSan + `aarch64` + Win UCRT64 |
+| **`tests/test_xvm_v6_cert.c` (`XVM v6 + XVM-CERT`)** | **`XBT1`** `ratio=0.7505` (`0.00e+00` err, `0 B` unpacked RAM) · **`TCQ8`** **`2.375 bpp` (`13.47×` vs FP32)**, `gemv_cos=0.9560` · **`Q4-SPEAR`** **`4.25 bpp`** (`ratio≈0.2656`, `cos > 0.99`) · **`Q2-H8-HADAMARD`** **`2.25 bpp`** (`ratio≈0.1406`, `cos > 0.95`, Block-64 FWHT + 256-entry H8 LUT, 0 heap allocs) · **`SuperPage`** `12/24` skipped · Lean 4 `gelu in [-0.187383, 2.488259]`, `sigmoid_cert in [0, 1]` (vs `spear_fast` `[-0.111, 1.111]`) · **`Lazarus` dual-CRC** `12/12` unit + live healed (`0` drift, 5 B rejected) · SHA-256 + Freivalds `F_{2^61-1}` receipt (`tamper` rejected) | `-O3` + ASan/UBSan + `aarch64` + Win UCRT64 |
 | **`llama.cpp` under `XVM` (real model)** | `llama-perplexity` through the lazy VFS: PPL **`5273.5090` == plain** and `XENO-B243` **`5246.3676` == non-XVM** (exact); `smaps` peak **`1 376 288 kB` = `1 346 752 kB` anonymous + `29 536 kB` file-backed**; pure-mmap load **`34 MiB` vs `808 MiB`** eager (`sha256` identical) | [CI #50578067834](https://github.com/bahira/xeno/actions/runs/50578067834) (`ubuntu-latest`) |
 
 ### Linux Compatibility Matrix (Measured under `LD_PRELOAD=osfs/libxenofs.so`)
@@ -124,13 +124,13 @@ Full verbatim GitHub Actions outputs (Linux & Windows runners) are snapshotted i
 ## Honest Limits
 
 - **Not a kernel filesystem:** Applications compiled with `-static`, **Go** binaries, or programs issuing raw syscalls directly (e.g., bare-metal `llm.asm`) bypass `LD_PRELOAD` and Win32 IAT hooks.
-- **Windows vs Linux residency model:** Only Linux (`libxenofs.so`) implements bounded FIFO/LFU `FALLOC_FL_PUNCH_HOLE` + `PROT_NONE`/`SIGSEGV` eviction; Windows (`xenofs_win.c`) supports only `XN27` and `XNF2` (not `XN2G`/`XNFS v1`), allocates a full `orig`-byte temporary file in `%TEMP%` on disk, and decodes the mapped range on `CreateFileMapping` (`ProjFS` is unimplemented because it requires admin rights).
+- **Windows vs Linux residency model:** Only Linux (`libxenofs.so`) implements bounded FIFO/LFU/`SPEAR-SAR` `FALLOC_FL_PUNCH_HOLE` + `PROT_NONE`/`SIGSEGV` eviction and opt-in `O_TMPFILE` (`XENO_OS_BACKING_DIR`); Windows (`xenofs_win.c`) supports only `XN27` and `XNF2` (not `XN2G`/`XNFS v1`), allocates a full `orig`-byte temporary file in `%TEMP%` on disk, and decodes the mapped range on `CreateFileMapping` (`ProjFS` is unimplemented because it requires admin rights).
 - **Compression ratio depends on data distribution:** Realistic BF16 weights (`sigma=0.02`) compress to **`75.13%`**, whereas high-exception synthetic streams (e.g., `tests/xenofs_genpack.c` `xnf2-gauss`) expand to **`145.4%`** (up to `~2.25×` worst case at 3 B/exception).
 - **Random-access & fault overhead:** Sequential `read1m` reaches `758–980 MB/s` (`RA_UNITS=4`), while `mmap` fault-driven random 4 KiB reads cost **`50.6–66.3 µs/op`** (`~38–50×` slower than hot page cache `1.33 µs/op`) and `XVM` lazy `mmap` adds `~13×` wall-time overhead over raw `mmap`.
 - **`spear_fast` activations:** `osfs/xl_bridge/xl_runtime.h` implements `spear_fast` `silu`/`gelu`/`mish`/`softplus` as **shifted ReLUs** (e.g., `1.016356 * max(0, x) - 0.1584898`) and `sigmoid` as an unbounded rational approximation (`[-0.119, +1.119]`), so `spear_fast != xl_exact`.
 - **`fileno()` on lazy stdio:** `fileno()` is interposed and returns the underlying `O_RDONLY` `memfd`, so consumers that call `posix_fadvise(fileno(f))` then `mmap(fileno(f))` work (`llama.cpp` does this). stdio reads still go through `fopencookie`.
 - **Writable `mmap` (`PROT_WRITE`):** Forces eager materialization on Linux (`MAP_PRIVATE` only; `MAP_SHARED | PROT_WRITE` fails `EACCES` on `O_RDONLY` fd).
-- **Terminology:** `XVM` has 4 distinct meanings across `bahira` repos — see [`docs/XVM_TAXONOMY.md`](docs/XVM_TAXONOMY.md).
+- **Terminology:** `XVM` has **6 distinct implementations** across `bahira` repos (`XVM v1`–`v6 + XVM-CERT`) — see [`docs/XVM_TAXONOMY.md`](docs/XVM_TAXONOMY.md).
 
 ---
 
@@ -151,7 +151,7 @@ Full verbatim GitHub Actions outputs (Linux & Windows runners) are snapshotted i
 
 ## DGX Spark CUDA (`GB10 sm_121`, `cuda/xvm_v6_dgx_spark.cu`)
 
-Zero-dependency CUDA C++17 suite using `cudaMallocManaged` unified Grace↔Blackwell memory (`XBT1` zero-unpack fused GEMV, `TCQ8` `2.375 bpp` direct trellis GEMV w/ `uint4` loads, Lean 4 Bernstein activations, GPU dual-CRC `Lazarus-ECC` scan + unified-memory GF(2) 1..4 B burst heal, and portable Freivalds `F_{2^61-1}` tag):
+Zero-dependency CUDA C++17 suite using **explicit bounded `cudaMalloc` + `cudaMemcpy` (`zero_copy = 0`; zero `cudaMallocManaged` / zero `cudaHostRegisterMapped`)**: `XBT1` zero-unpack fused GEMV, `TCQ8` `2.375 bpp` direct trellis GEMV, **`Q4-SPEAR` v2 (`4.25 bpp`, 0-SMEM `__shfl_sync` cubic LUT)**, **`Q2-H8-HADAMARD` (`2.25 bpp`, Block-64 warp FWHT + `2.0 KiB` SMEM H8 LUT)**, Lean 4 Bernstein activations, GPU dual-CRC `Lazarus-ECC` scan + GF(2) 1..4 B burst heal, and portable Freivalds `F_{2^61-1}` tag. *(Note: `Q4-SPEAR`, `Q2-H8`, and `zero_copy = 0` reruns in `cuda/xvm_v6_dgx_spark.cu` are **`unverified_no_gpu`** until executed on GB10; the 2026-12-24 numbers below are from the prior `XBT1`/`TCQ8` run.)*
 
 ```bash
 git pull && bash cuda/dgx_spark_bench.sh

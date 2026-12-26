@@ -893,8 +893,8 @@ static int hotset_on(void);
 static int unit_make_resident(entry_t *e, uint64_t u) {
     if (hotset_on() && !e->fcnt) {
         e->fcnt = calloc(e->n_units, sizeof(uint32_t));
-        if (hotset_on() == 2) e->luse = calloc(e->n_units, sizeof(uint64_t));
-        if (!e->fcnt || (hotset_on() == 2 && !e->luse)) { free(e->fcnt); free(e->luse); e->fcnt = NULL; e->luse = NULL; }
+        if (hotset_on() >= 2) e->luse = calloc(e->n_units, sizeof(uint64_t));
+        if (!e->fcnt || (hotset_on() >= 2 && !e->luse)) { free(e->fcnt); free(e->luse); e->fcnt = NULL; e->luse = NULL; }
         // shortcut: fcnt/luse are never freed - entries live for the process lifetime
     }
     if (e->luse) e->luse[u] = ++e->epoch;    // récence rafraîchie même si l'unité est résidente
@@ -912,7 +912,7 @@ static int unit_make_resident(entry_t *e, uint64_t u) {
 }
 // évince les plus anciennes au-delà du budget, sans toucher aux unités épinglées [p0, p1]
 // Hot-set : XENO_OS_HOTSET=1 évince l'unité la moins fautée (LFU) ; =2 évince le plus petit
-// score fcnt * gamma^(epoch - luse) (aging-LFU). Mesuré : docs/SPEED_REPORT_2026-12-20.md.
+// score fcnt * gamma^(epoch - luse) (aging-LFU) ; =3 SPEAR-SAR sans pow() + pin unité 0.
 static int hotset_on(void) {
     static int v = -1;
     if (v < 0) { const char *s = getenv("XENO_OS_HOTSET"); v = s ? atoi(s) : 0; }
@@ -932,13 +932,35 @@ static double hot_score(entry_t *e, uint64_t v) {
     double age = (e->epoch >= e->luse[v]) ? (double)(e->epoch - e->luse[v]) : 0.0;
     return (double)e->fcnt[v] * pow(hot_gamma(), age);
 }
+static double hot_score_spear_sar(entry_t *e, uint64_t v) {
+    if (v == 0) return 1.0e9; /* pin header / tile 0 */
+    double age = (e->epoch >= e->luse[v]) ? (double)(e->epoch - e->luse[v]) : 0.0;
+    double rec = 1.0 / (1.0 + 0.05 * age);
+    return (double)e->fcnt[v] * (1.0 + 4.5 * rec) + rec;
+}
 static void evict_excess(entry_t *e, uint64_t p0, uint64_t p1) {
     if (!e->lazy || !e->ring || e->no_punch) return;
     while (e->rcnt > e->win) {
         uint64_t u = e->ring[e->rhead];
         if (u >= p0 && u <= p1) break;       // les épinglées sont les plus récentes : stop
         int hs = hotset_on();
-        if (hs == 2 && e->fcnt && e->luse) {
+        if (hs == 3 && e->fcnt && e->luse) {
+            // victime = plus petit score SPEAR-SAR (sans pow(), unité 0 épinglée)
+            uint32_t bi = 0;
+            double bs = hot_score_spear_sar(e, u);
+            for (uint32_t i = 1; i < e->rcnt; i++) {
+                uint64_t v = e->ring[(e->rhead + i) % e->rcap];
+                if (v >= p0 && v <= p1) continue;
+                double sc = hot_score_spear_sar(e, v);
+                if (sc < bs) { bs = sc; bi = i; }
+            }
+            if (bi) {
+                uint32_t tmp = e->ring[e->rhead];
+                e->ring[e->rhead] = e->ring[(e->rhead + bi) % e->rcap];
+                e->ring[(e->rhead + bi) % e->rcap] = tmp;
+            }
+            u = e->ring[e->rhead];
+        } else if (hs == 2 && e->fcnt && e->luse) {
             // victime = plus petit score aging-LFU (égalité : la plus ancienne)
             uint32_t bi = 0;
             double bs = hot_score(e, u);
@@ -1123,6 +1145,26 @@ static void atfork_prepare(void) {
         if (r->e && r->e->lazy) r->e->no_punch = 1;
     }
 }
+static const char *backing_dir(void) {
+    static int init = 0;
+    static const char *d = NULL;
+    if (!init) {
+        const char *s = getenv("XENO_OS_BACKING_DIR");
+        d = (s && s[0]) ? s : NULL;
+        init = 1;
+    }
+    return d;
+}
+static int open_backing_fd(void) {
+    const char *dir = backing_dir();
+    if (dir) {
+#ifdef O_TMPFILE
+        int fd = (int)syscall(__NR_openat, AT_FDCWD, dir, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+        if (fd >= 0) return fd;
+#endif
+    }
+    return (int)syscall(__NR_memfd_create, "xeno_vfs", MFD_CLOEXEC);
+}
 static void atfork_parent(void) {
     pthread_mutex_unlock(&g_lock);
 }
@@ -1133,9 +1175,9 @@ static void atfork_child(void) {
         entry_t *e = g_tab[fd];
         if (!e || !e->lazy || e->no_punch || e->maprefs > 0 || ptr_seen(seen, nseen, e)) continue;
         seen[nseen++] = e;
-        // Isole le memfd de l'enfant afin que FALLOC_FL_PUNCH_HOLE dans un processus
+        // Isole le backing fd de l'enfant afin que FALLOC_FL_PUNCH_HOLE dans un processus
         // ne troue jamais silencieusement les unités résidentes de l'autre.
-        int new_own = (int)syscall(__NR_memfd_create, "xeno_vfs", MFD_CLOEXEC);
+        int new_own = open_backing_fd();
         if (new_own < 0 || syscall(__NR_ftruncate, new_own, (off_t)e->orig) != 0) {
             if (new_own >= 0) syscall(__NR_close, new_own);
             e->no_punch = 1;
@@ -1450,7 +1492,7 @@ static int open_xeno(const char *path, int oflags) {
 
     e->lazy = lazy_wanted() && (e->kind == 1 || e->kind == 2 || e->kind == 4) && e->orig >= lazy_min();
     e->xbuf = xbuf; e->xsz = xsz;
-    e->own_fd = (int)syscall(__NR_memfd_create, "xeno_vfs", MFD_CLOEXEC);
+    e->own_fd = open_backing_fd();
     if (e->own_fd < 0 || syscall(__NR_ftruncate, e->own_fd, (off_t)e->orig) != 0) {
         if (e->own_fd >= 0) real_close(e->own_fd);
         real_munmap(xbuf, xsz); free(e->xnt_segs); free(e->xnt_st_hdr); free(e); return -1;

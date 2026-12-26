@@ -499,9 +499,31 @@ footer a { color: var(--text-muted); }
       <span class="pill purp">7.05&ndash;8.11 ms &middot; 2.98 ms MITM</span>
     </div>
     <div class="card">
-      <h3>11/11 Core File Parity</h3>
-      <p>Byte-for-byte MD5 parity verified with <code>bahira/xeno</code> across <code>xeno_core.h</code>, <code>crc32c.h</code>, <code>xeno_crc32c_heal.h</code>, <code>libxenofs.c</code>, <code>xeno_pte_adapter.h</code>, <code>asm v7</code>, Windows &amp; <code>uffd</code>.</p>
-      <span class="pill info">PR #1 merged (6eb5b9d)</span>
+      <h3>12/12 Core File Parity</h3>
+      <p>Byte-for-byte MD5 parity verified with <code>bahira/xeno</code> across <code>xeno_core.h</code>, <code>crc32c.h</code>, <code>xeno_crc32c_heal.h</code>, <code>libxenofs.c</code>, <code>xeno_pte_adapter.h</code>, <code>asm v7</code>, Windows, <code>uffd</code> &amp; <code>osfs_lazy_test.sh</code>.</p>
+      <span class="pill info">ecosystem_parity.py PASS</span>
+    </div>
+  </div>
+</section>
+
+<section id="xvm-v6-2026-12-26">
+  <h2>XVM v6 Codecs &amp; DGX Spark VFS Hardening (2026-12-26)</h2>
+  <p class="sec-lead">Zero-alloc C99 upgrades for <code>XVM v6 + XVM-CERT</code> (<code>XV6B</code>) and <code>XVM v3</code> (<code>libxenofs.c</code>), synced 12/12 with <code>bahira/xeno</code>.</p>
+  <div class="grid-3">
+    <div class="card">
+      <h3><code>Q4-SPEAR</code> &amp; <code>Q2-H8-HADAMARD</code></h3>
+      <p>Extended <code>XV6B</code> with <code>XVM_CODEC_Q4_SPEAR</code> (<code>4.25 bpp</code> cubic) and <code>XVM_CODEC_Q2_H8</code> (<code>2.25 bpp</code> Block-64 FWHT + 256-entry H8 LUT, shell-sort init, 0 heap allocs on hot paths) under full Lazarus dual-CRC + Merkle/Freivalds certs.</p>
+      <span class="pill ok">cos &gt; 0.99 / &gt; 0.95 &middot; 0 alloc</span>
+    </div>
+    <div class="card">
+      <h3><code>O_TMPFILE</code> &amp; <code>SPEAR-SAR</code></h3>
+      <p>Opt-in <code>XENO_OS_BACKING_DIR</code> replaces <code>memfd_create</code> with <code>O_TMPFILE</code> to cut <code>Shmem</code>/UMA pressure; <code>XENO_OS_HOTSET=3</code> adds pow-free <code>SPEAR-SAR</code> eviction pinning unit 0.</p>
+      <span class="pill purp">30/30 Lazy VFS PASS</span>
+    </div>
+    <div class="card">
+      <h3><code>zero_copy = 0</code> CUDA Suite</h3>
+      <p><code>cuda/xvm_v6_dgx_spark.cu</code> replaces all <code>cudaMallocManaged</code> with bounded <code>cudaMalloc</code>/<code>cudaMemcpy</code> and adds 0-SMEM <code>Q4-SPEAR</code> v2 + <code>Q2-H8</code> warp-FWHT kernels (<code>unverified_no_gpu</code> pending GB10 rerun).</p>
+      <span class="pill info">nvcc sm_75/80/90 CI</span>
     </div>
   </div>
 </section>
@@ -514,13 +536,13 @@ footer a { color: var(--text-muted); }
       <li><strong>Windows residency gap:</strong> <code>xenofs_win.c</code> supports <code>XN27</code>/<code>XNF2</code> only and materializes a full file in <code>%TEMP%</code> (no <code>FALLOC_FL_PUNCH_HOLE</code>).</li>
       <li><strong>Synthetic expansion:</strong> <code>xenofs_genpack</code> high-exception streams expand <code>XNF2</code> to <code>145.4%</code>; realistic BF16 weights compress to <code>75.13%</code>.</li>
       <li><strong>Random fault overhead:</strong> Lazy 4 KiB <code>mmap</code> faults take <code>50.6&ndash;66.3 &mu;s/op</code> vs <code>1.33 &mu;s/op</code> hot page cache. <code>NT=1</code> and <code>HOTSET=2</code> regressed sequential <code>read1m</code> here.</li>
-      <li><strong>Terminology:</strong> &ldquo;XVM&rdquo; has 4 distinct meanings across <code>bahira</code> repos — documented in <a href="https://github.com/bahira/xeno-osfs/blob/main/docs/XVM_TAXONOMY.md">docs/XVM_TAXONOMY.md</a>.</li>
+      <li><strong>Terminology:</strong> &ldquo;XVM&rdquo; has 6 distinct implementations across <code>bahira</code> repos (<code>XVM v1</code>&ndash;<code>v6 + XVM-CERT</code>) &mdash; documented in <a href="https://github.com/bahira/xeno-osfs/blob/main/docs/XVM_TAXONOMY.md">docs/XVM_TAXONOMY.md</a>.</li>
     </ul>
   </div>
 </section>
 
     <footer>
-      <div><strong>xeno-osfs</strong> &middot; Updated <code>2026-12-21</code> &middot; Zero-CDN Dark Silicon Observatory &middot; MIT License</div>
+      <div><strong>xeno-osfs</strong> &middot; Updated <code>2026-12-26</code> &middot; Zero-CDN Dark Silicon Observatory &middot; MIT License</div>
       <div>
         <a href="https://github.com/bahira/xeno-osfs">Source on GitHub</a>
         &middot; <a href="https://bahira.github.io/">Ecosystem Hub</a>
